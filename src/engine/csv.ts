@@ -23,12 +23,26 @@ export class CsvParser {
   private line = 1; // line where the current record began
   private curLine = 1;
   private nextD = -1; // next delimiter in the chunk being read (see push)
+  private filterCols = -1;
+  private keepRow: ((fields: string[]) => boolean) | null = null;
   records = 0;
 
   constructor(private readonly delimiter: string, private readonly onRecord: RecordHandler) {
     if (delimiter.length !== 1 || delimiter === '"' || delimiter === "\n" || delimiter === "\r") {
       throw new Error(`can't use ${JSON.stringify(delimiter)} as a delimiter`);
     }
+  }
+
+  /**
+   * Skip rows cheaply. For an ordinary line, the first `cols` fields are cut
+   * out on their own and passed to keep(); if it says no, the rest of the line
+   * is never split and onRecord isn't called (line numbers still count it).
+   * keep() must decide from those fields alone. Lines that need the state
+   * machine are split in full and always reach onRecord.
+   */
+  setFilter(cols: number, keep: (fields: string[]) => boolean) {
+    this.filterCols = cols;
+    this.keepRow = keep;
   }
 
   push(chunk: string) {
@@ -66,6 +80,14 @@ export class CsvParser {
             i = nl + 1;
             continue;
           }
+          if (this.keepRow && !this.wanted(chunk, i, end)) {
+            this.curLine++;
+            this.lastWasCR = false;
+            this.line = this.curLine;
+            this.records++;
+            i = nl + 1;
+            continue;
+          }
           const rec = this.splitLine(chunk, i, end);
           if (rec) {
             this.curLine++;
@@ -88,28 +110,44 @@ export class CsvParser {
    * line break. Returns null when it needs the full state machine: a "" escape,
    * a quoted field that runs past the line, or text after a closing quote.
    */
-  private splitLine(chunk: string, from: number, end: number): string[] | null {
+  /** Does keepRow want this line? A line that needs the state machine always counts as wanted. */
+  private wanted(chunk: string, from: number, end: number): boolean {
+    const saved = this.nextD; // splitting the same line again must find the same delimiters
+    const head = this.splitLine(chunk, from, end, this.filterCols);
+    const keep = head === null || this.keepRow!(head);
+    if (keep) this.nextD = saved;
+    return keep;
+  }
+
+  /**
+   * Split chunk[from, end) into fields, for a line known to hold no \r and no
+   * line break. Returns null when it needs the full state machine: a "" escape,
+   * a quoted field that runs past the line, or text after a closing quote.
+   * With `upTo`, the whole line is still checked but only the first `upTo`
+   * fields are cut out (all a row filter needs).
+   */
+  private splitLine(chunk: string, from: number, end: number, upTo = Infinity): string[] | null {
     const d = this.delimiter;
     const out: string[] = [];
-    let j = from;
-    for (;;) {
+    let j = from, n = 0;
+    for (;; n++) {
       if (chunk.charCodeAt(j) === 34) {
         const close = chunk.indexOf('"', j + 1);
         if (close === -1 || close >= end) return null;
-        out.push(chunk.slice(j + 1, close));
+        if (n < upTo) out.push(chunk.slice(j + 1, close));
         if (close + 1 === end) return out;
         if (chunk[close + 1] !== d) return null;
         j = close + 2;
-        if (j === end) { out.push(""); return out; }
+        if (j === end) { if (n + 1 < upTo) out.push(""); return out; }
         continue;
       }
       if (this.nextD !== -1 && this.nextD < j) this.nextD = chunk.indexOf(d, j);
       let e = this.nextD;
       if (e === -1 || e > end) e = end;
-      out.push(chunk.slice(j, e));
+      if (n < upTo) out.push(chunk.slice(j, e));
       if (e === end) return out;
       j = e + 1;
-      if (j === end) { out.push(""); return out; }
+      if (j === end) { if (n + 1 < upTo) out.push(""); return out; }
     }
   }
 

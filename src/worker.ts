@@ -60,16 +60,16 @@ let stopParts: (() => void) | null = null;
  * than it saves. One per core, up to 8: past that, every helper re-reading
  * both files eats what the extra core gains.
  */
-function partsFor(bytes: number) {
+function partsFor(bytes: number, cap?: number) {
   if (typeof Worker === "undefined" || bytes < 8e6) return 1;
   const cores = (self.navigator as Navigator | undefined)?.hardwareConcurrency || 2;
-  return Math.max(1, Math.min(8, cores));
+  return Math.max(1, Math.min(8, cores, cap ?? Infinity));
 }
 
 /** The sample's two files as parts for a Blob, made on several cores when it's big. */
-async function sampleParts(rows: number): Promise<[BlobPart[], BlobPart[]]> {
+async function sampleParts(rows: number, cap?: number): Promise<[BlobPart[], BlobPart[]]> {
   const blocks = blockCount(rows);
-  const count = Math.min(blocks, partsFor(rows * 120));
+  const count = Math.min(blocks, partsFor(rows * 120, cap));
   if (count > 1 && blocks >= 4) {
     try {
       const [left, right] = await generateOnCores(rows, blocks, count);
@@ -179,7 +179,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         return;
       }
       case "sample": {
-        const [l, r] = await sampleParts(m.rows);
+        const [l, r] = await sampleParts(m.rows, m.cores);
         const left = new File(l, "ledger_trades.csv", { type: "text/csv" });
         const right = new File(r, "dealer_confirms.csv", { type: "text/csv" });
         post({ type: "sample", left, right });
@@ -190,7 +190,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         const total = m.left.size + m.right.size;
         const t0 = performance.now();
         const report = (phase: "left" | "right", done: number, rows: number) => post({ type: "progress", phase, done, total, rows });
-        const count = partsFor(total);
+        const count = partsFor(total, m.cores);
         let result: ReconResult;
         try {
           result = count > 1 ? await runSplit(m, count, report) : await runHere(m, report);

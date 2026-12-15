@@ -18,8 +18,8 @@ export interface Preview extends SideOptions {
 
 export type ToWorker =
   | { type: "preview"; left: File; right: File; leftOpts?: Partial<SideOptions>; rightOpts?: Partial<SideOptions> }
-  | { type: "sample"; rows: number }
-  | { type: "run"; left: File; right: File; leftOpts: SideOptions; rightOpts: SideOptions; config: ReconConfig }
+  | { type: "sample"; rows: number; cores?: number }
+  | { type: "run"; left: File; right: File; leftOpts: SideOptions; rightOpts: SideOptions; config: ReconConfig; cores?: number }
   | { type: "cancel" }
   | { type: "export" };
 

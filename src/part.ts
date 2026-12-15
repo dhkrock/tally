@@ -13,9 +13,12 @@ self.onmessage = async (e: MessageEvent<PartTo>) => {
   const m = e.data;
   try {
     const rc = new Reconciler(m.config, { index: m.index, count: m.count });
-    let rows = 0;
-    await streamRows(m.left, m.leftOpts, (r, l) => { rows++; rc.addLeft(r, l); }, (b) => post({ type: "progress", done: b, rows }));
-    await streamRows(m.right, m.rightOpts, (r, l) => { rows++; rc.addRight(r, l); }, (b) => post({ type: "progress", done: m.left.size + b, rows }));
+    // rows whose key belongs to another helper are dropped after reading just the key
+    const only = (side: "left" | "right") => ({ cols: rc.keyWidth(side), keep: (f: string[]) => rc.ownsRow(f, side) });
+    const header = (o: { hasHeader: boolean }) => (o.hasHeader ? 1 : 0);
+    let leftRows = 0;
+    await streamRows(m.left, m.leftOpts, (r, l) => rc.addLeft(r, l), (b, n) => post({ type: "progress", done: b, rows: (leftRows = n - header(m.leftOpts)) }), only("left"));
+    await streamRows(m.right, m.rightOpts, (r, l) => rc.addRight(r, l), (b, n) => post({ type: "progress", done: m.left.size + b, rows: leftRows + n - header(m.rightOpts) }), only("right"));
     post({ type: "done", result: rc.finish(), extra: rc.extra() });
   } catch (err) {
     post({ type: "error", message: err instanceof Error ? err.message : String(err) });

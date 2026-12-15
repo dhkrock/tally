@@ -189,7 +189,7 @@ addEventListener("drop", (e: DragEvent) => {
 for (const b of $$<HTMLButtonElement>("#files .sample button")) {
   b.addEventListener("click", () => {
     $$<HTMLButtonElement>("#files .sample button").forEach((x) => (x.disabled = true));
-    send({ type: "sample", rows: Number(b.dataset.rows) });
+    send({ type: "sample", rows: Number(b.dataset.rows), cores: coresParam() });
   });
 }
 
@@ -318,6 +318,7 @@ $("#run").addEventListener("click", () => {
       key: keyOptions(),
       pairs: cfgPairs,
     },
+    cores: coresParam(),
   });
 });
 
@@ -557,3 +558,9 @@ $("#copy").addEventListener("click", async () => {
   }
   setTimeout(() => (b.textContent = "copy summary as text"), 1600);
 });
+
+/** ?cores=N in the address caps how many cores a run uses (for comparing speeds). */
+function coresParam(): number | undefined {
+  const n = Number(new URLSearchParams(location.search).get("cores"));
+  return Number.isInteger(n) && n >= 1 ? n : undefined;
+}

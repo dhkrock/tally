@@ -193,13 +193,18 @@ describe("reconcile", () => {
 describe("splitting a run over several workers", () => {
   // what one Reconciler finds, against the same run split n ways by key and merged
   const both = (left: string, right: string, cfg: ReconConfig, n: number) => {
-    const feed = (rc: Reconciler) => {
-      parseCsv(left).slice(1).forEach((r, i) => rc.addLeft(r, i + 2));
-      parseCsv(right).slice(1).forEach((r, i) => rc.addRight(r, i + 2));
+    // each part skips other parts' rows in the parser, the way the browser helpers do
+    const feed = (rc: Reconciler, filter: boolean) => {
+      for (const [text, side] of [[left, "left"], [right, "right"]] as const) {
+        const p = new CsvParser(",", (r, line) => { if (line > 1) (side === "left" ? rc.addLeft(r, line) : rc.addRight(r, line)); });
+        if (filter) p.setFilter(rc.keyWidth(side), (f) => p.records === 0 || rc.ownsRow(f, side));
+        p.push(text);
+        p.end();
+      }
       return rc;
     };
-    const one = feed(new Reconciler(cfg)).finish();
-    const parts = Array.from({ length: n }, (_, index) => feed(new Reconciler(cfg, { index, count: n })));
+    const one = feed(new Reconciler(cfg), false).finish();
+    const parts = Array.from({ length: n }, (_, index) => feed(new Reconciler(cfg, { index, count: n }), true));
     const merged = mergeResults(parts.map((p) => p.finish()), parts.map((p) => p.extra()), cfg.keepRows);
     return [j(one), j(merged)];
   };

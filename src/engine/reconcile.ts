@@ -180,6 +180,16 @@ export class Reconciler {
     return key === null ? p.index === 0 : keyHash(key) % p.count === p.index;
   }
 
+  /** Would this row be handled here? Only needs the row up to its last key column. */
+  ownsRow(row: string[], side: "left" | "right") {
+    return this.owns(this.keyOf(row, side === "left" ? this.cfg.leftKey : this.cfg.rightKey));
+  }
+
+  /** How many leading columns ownsRow needs to see. */
+  keyWidth(side: "left" | "right") {
+    return Math.max(...(side === "left" ? this.cfg.leftKey : this.cfg.rightKey)) + 1;
+  }
+
   /** Exact partial totals and tie-break lines, for mergeResults. */
   extra(): PartExtra {
     return {
