@@ -23,6 +23,8 @@ export function breaksCsv(r: ReconResult): string[] {
   for (const d of r.duplicateRows) {
     line([`duplicate key in ${d.side}`, d.key, d.side === "left" ? d.line : "", d.side === "right" ? d.line : "", "", `first seen on line ${d.firstLine}`, ""]);
   }
+  if (r.openQuote.left) line(["quote never closes in left", "", r.openQuote.left, "", "", "everything after this line was read as one value", ""]);
+  if (r.openQuote.right) line(["quote never closes in right", "", "", r.openQuote.right, "", "", "everything after this line was read as one value"]);
   if (buf) out.push(buf);
   return out;
 }
@@ -54,6 +56,9 @@ export function textReport(r: ReconResult, names: { left: string; right: string 
   lines.push(row("only in right", fmtInt(r.onlyRight)));
   lines.push(row("duplicate keys", fmtInt(r.duplicates)));
   if (r.blankKeys.left || r.blankKeys.right) lines.push(row("rows with a blank key", fmtInt(r.blankKeys.left + r.blankKeys.right)));
+  for (const side of ["left", "right"] as const) {
+    if (r.openQuote[side]) lines.push(`  ${side} line ${fmtInt(r.openQuote[side])} opens a quote that never closes; the rest of the file was read as one value`);
+  }
   lines.push(rule);
   const diffCols = r.pairs.map((p, i) => ({ p, i })).filter(({ i }) => r.perColumn[i] > 0);
   if (diffCols.length) {

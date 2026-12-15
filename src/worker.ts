@@ -2,10 +2,10 @@
 // page stays responsive while a few hundred MB stream through.
 
 import { CsvParser, sniffDelimiter } from "./engine/csv";
+import { detectEncoding } from "./engine/encoding";
 import { suggest, type SidePreview } from "./engine/profile";
 import { mergeResults, Reconciler, type PartExtra, type ReconResult } from "./engine/reconcile";
 import { blockCount, HEADER_LEFT, HEADER_RIGHT, makeSample } from "./engine/sample";
-import { breaksCsv } from "./engine/report";
 import { streamRows } from "./read";
 import type { FromWorker, GenFrom, GenTo, PartFrom, PartTo, Preview, SideOptions, ToWorker } from "./messages";
 
@@ -15,27 +15,49 @@ const PEEK_BYTES = 512 * 1024;
 const PEEK_ROWS = 2000;
 
 async function preview(file: File, opts?: Partial<SideOptions>): Promise<Preview> {
-  const buf = await file.slice(0, PEEK_BYTES).arrayBuffer();
+  // read more when the first two rows don't fit (a very wide header, a huge first cell)
+  for (let want = PEEK_BYTES; ; want *= 4) {
+    const pv = await peek(file, want, opts);
+    if (pv.complete || pv.rows.length >= 2 || want >= 64e6) return pv.preview;
+  }
+}
+
+async function peek(file: File, bytes: number, opts?: Partial<SideOptions>) {
+  const buf = new Uint8Array(await file.slice(0, bytes).arrayBuffer());
+  const complete = file.size <= bytes;
+  const encoding = detectEncoding(buf);
   // stream:true leaves a multi-byte character cut by the slice for later
-  const text = new TextDecoder("utf-8").decode(buf, { stream: file.size > PEEK_BYTES });
+  const text = new TextDecoder(encoding).decode(buf, { stream: !complete });
   const delimiter = opts?.delimiter ?? sniffDelimiter(text);
   const rows: string[][] = [];
   const p = new CsvParser(delimiter, (r) => rows.push(r));
   p.push(text);
-  if (file.size <= PEEK_BYTES) p.end();
+  if (complete) p.end();
   const hasHeader = opts?.hasHeader ?? looksLikeHeader(rows);
   const width = Math.max(0, ...rows.slice(0, 50).map((r) => r.length));
   const headers = hasHeader && rows.length ? rows[0] : Array.from({ length: width }, (_, i) => `column ${i + 1}`);
-  return {
+  const preview: Preview = {
     name: file.name,
     size: file.size,
     delimiter,
     hasHeader,
+    encoding,
     headers,
     rows: rows.slice(hasHeader ? 1 : 0, (hasHeader ? 1 : 0) + PEEK_ROWS),
-    // NUL bytes or lots of undecodable bytes: an image, a zip, an .xlsx...
-    binary: text.includes("\0") || (text.match(/\ufffd/g)?.length ?? 0) > text.length / 50,
+    binary: looksBinary(text),
   };
+  return { preview, complete, rows };
+}
+
+/** NUL bytes, or more than a sprinkling of control characters: an image, a zip, an .xlsx... */
+function looksBinary(text: string) {
+  if (text.includes("\0")) return true;
+  let odd = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 0xfffd || (c >= 0x7f && c < 0xa0)) odd++;
+  }
+  return odd > text.length / 100;
 }
 
 /** A header row has no numbers or dates where the rows below do. */
@@ -50,10 +72,6 @@ function looksLikeHeader(rows: string[][]): boolean {
   const distinct = new Set(h.map((s) => s.trim().toLowerCase())).size === h.length;
   return distinct || rest.length === 0;
 }
-
-let cancelled = false;
-let lastResult: ReconResult | null = null;
-let stopParts: (() => void) | null = null;
 
 /**
  * How many helpers to split a run over. Below ~8 MB starting them costs more
@@ -115,9 +133,11 @@ type Run = Extract<ToWorker, { type: "run" }>;
 async function runHere(m: Run, report: (phase: "left" | "right", done: number, rows: number) => void) {
   const rc = new Reconciler(m.config);
   let rows = 0;
-  await streamRows(m.left, m.leftOpts, (r, l) => { rows++; rc.addLeft(r, l); }, (b) => { report("left", b, rows); if (cancelled) throw new Cancel(); });
-  await streamRows(m.right, m.rightOpts, (r, l) => { rows++; rc.addRight(r, l); }, (b) => { report("right", m.left.size + b, rows); if (cancelled) throw new Cancel(); });
-  return rc.finish();
+  const L = await streamRows(m.left, m.leftOpts, (r, l) => { rows++; rc.addLeft(r, l); }, (b) => report("left", b, rows));
+  const R = await streamRows(m.right, m.rightOpts, (r, l) => { rows++; rc.addRight(r, l); }, (b) => report("right", m.left.size + b, rows));
+  const res = rc.finish();
+  res.openQuote = { left: L.openQuoteLine, right: R.openQuoteLine };
+  return res;
 }
 
 /** The run split by key over `count` helpers, then merged. */
@@ -127,8 +147,7 @@ function runSplit(m: Run, count: number, report: (phase: "left" | "right", done:
     const done = new Array<number>(count).fill(0), rows = new Array<number>(count).fill(0);
     const results: ReconResult[] = new Array(count), extras: PartExtra[] = new Array(count);
     let finished = 0, over = false;
-    const end = () => { over = true; stopParts = null; workers.forEach((w) => w.terminate()); };
-    stopParts = () => { end(); reject(new Cancel()); };
+    const end = () => { over = true; workers.forEach((w) => w.terminate()); };
     let lastTick = 0;
     for (let i = 0; i < count; i++) {
       let w: Worker;
@@ -175,52 +194,38 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       case "preview": {
         const [left, right] = await Promise.all([preview(m.left, m.leftOpts), preview(m.right, m.rightOpts)]);
         const sug = suggest(asSide(left), asSide(right));
-        post({ type: "preview", left, right, suggestion: sug });
+        post({ type: "preview", id: m.id, left, right, suggestion: sug });
         return;
       }
       case "sample": {
         const [l, r] = await sampleParts(m.rows, m.cores);
         const left = new File(l, "ledger_trades.csv", { type: "text/csv" });
         const right = new File(r, "dealer_confirms.csv", { type: "text/csv" });
-        post({ type: "sample", left, right });
+        post({ type: "sample", id: m.id, left, right });
         return;
       }
       case "run": {
-        cancelled = false;
         const total = m.left.size + m.right.size;
         const t0 = performance.now();
-        const report = (phase: "left" | "right", done: number, rows: number) => post({ type: "progress", phase, done, total, rows });
+        const report = (phase: "left" | "right", done: number, rows: number) => post({ type: "progress", id: m.id, phase, done, total, rows });
         const count = partsFor(total, m.cores);
         let result: ReconResult;
         try {
           result = count > 1 ? await runSplit(m, count, report) : await runHere(m, report);
         } catch (err) {
           // a browser that won't start workers from a worker: do it all here
-          if (err instanceof Cancel || count === 1 || !(err instanceof HelperFailed)) throw err;
+          if (count === 1 || !(err instanceof HelperFailed)) throw err;
           result = await runHere(m, report);
         }
-        lastResult = result;
-        post({ type: "done", result, ms: performance.now() - t0 });
-        return;
-      }
-      case "cancel":
-        cancelled = true;
-        stopParts?.();
-        return;
-      case "export": {
-        if (!lastResult) return;
-        const blob = new Blob(breaksCsv(lastResult), { type: "text/csv" });
-        post({ type: "export", blob });
+        post({ type: "done", id: m.id, result, ms: performance.now() - t0 });
         return;
       }
     }
   } catch (err) {
-    if (err instanceof Cancel) { post({ type: "cancelled" }); return; }
-    post({ type: "error", message: err instanceof Error ? err.message : String(err) });
+    post({ type: "error", id: m.id, message: err instanceof Error ? err.message : String(err) });
   }
 };
 
-class Cancel extends Error {}
 class HelperFailed extends Error {}
 
 const asSide = (p: Preview): SidePreview => ({ headers: p.headers, rows: p.rows });

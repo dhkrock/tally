@@ -26,6 +26,8 @@ export class CsvParser {
   private filterCols = -1;
   private keepRow: ((fields: string[]) => boolean) | null = null;
   records = 0;
+  /** line of the row whose quote was still open at end(), or 0. Everything after it was read into that one field. */
+  openQuoteLine = 0;
 
   constructor(private readonly delimiter: string, private readonly onRecord: RecordHandler) {
     if (delimiter.length !== 1 || delimiter === '"' || delimiter === "\n" || delimiter === "\r") {
@@ -197,8 +199,9 @@ export class CsvParser {
     return n;
   }
 
-  /** Call once after the last chunk. An unterminated quote keeps what it has. */
+  /** Call once after the last chunk. An unterminated quote keeps what it has (see openQuoteLine). */
   end() {
+    if (this.state === QUOTED) this.openQuoteLine = this.line;
     if (this.state !== START || this.fields.length) this.emit();
   }
 

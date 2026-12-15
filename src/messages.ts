@@ -1,11 +1,13 @@
 // What the page and the worker say to each other.
 
+import type { Encoding } from "./engine/encoding";
 import type { Suggestion } from "./engine/profile";
 import type { PartExtra, ReconConfig, ReconResult } from "./engine/reconcile";
 
 export interface SideOptions {
   delimiter: string;
   hasHeader: boolean;
+  encoding: Encoding;
 }
 
 export interface Preview extends SideOptions {
@@ -17,20 +19,17 @@ export interface Preview extends SideOptions {
 }
 
 export type ToWorker =
-  | { type: "preview"; left: File; right: File; leftOpts?: Partial<SideOptions>; rightOpts?: Partial<SideOptions> }
-  | { type: "sample"; rows: number; cores?: number }
-  | { type: "run"; left: File; right: File; leftOpts: SideOptions; rightOpts: SideOptions; config: ReconConfig; cores?: number }
-  | { type: "cancel" }
-  | { type: "export" };
+  | { type: "preview"; id: number; left: File; right: File; leftOpts?: Partial<SideOptions>; rightOpts?: Partial<SideOptions> }
+  | { type: "sample"; id: number; rows: number; cores?: number }
+  | { type: "run"; id: number; left: File; right: File; leftOpts: SideOptions; rightOpts: SideOptions; config: ReconConfig; cores?: number }
+
 
 export type FromWorker =
-  | { type: "preview"; left: Preview; right: Preview; suggestion: Suggestion }
-  | { type: "sample"; left: File; right: File }
-  | { type: "progress"; phase: "left" | "right"; done: number; total: number; rows: number }
-  | { type: "done"; result: ReconResult; ms: number }
-  | { type: "cancelled" }
-  | { type: "export"; blob: Blob }
-  | { type: "error"; message: string };
+  | { type: "preview"; id: number; left: Preview; right: Preview; suggestion: Suggestion }
+  | { type: "sample"; id: number; left: File; right: File }
+  | { type: "progress"; id: number; phase: "left" | "right"; done: number; total: number; rows: number }
+  | { type: "done"; id: number; result: ReconResult; ms: number }
+  | { type: "error"; id: number; message: string };
 
 /** Between the worker and the helpers it starts for a big run (see part.ts). */
 export type PartTo = {

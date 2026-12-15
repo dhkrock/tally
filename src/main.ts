@@ -1,6 +1,7 @@
 import { RULE_LABELS, defaultRule, numericDelta, type KeyOptions, type Rule, type RuleKind } from "./engine/rules";
 import { breakCount, type ColumnPair, type ReconResult } from "./engine/reconcile";
-import { fmtInt, fmtNum, textReport } from "./engine/report";
+import { ENCODING_NAMES } from "./engine/encoding";
+import { breaksCsv, fmtInt, fmtNum, textReport } from "./engine/report";
 import type { FromWorker, Preview, SideOptions, ToWorker } from "./messages";
 
 // ---------- state ----------
@@ -12,7 +13,16 @@ let preview: Record<Side, Preview> | null = null;
 let pairs: ColumnPair[] = [];
 let key = new Set<number>(); // indexes into pairs
 let result: ReconResult | null = null;
-let resultNames = { left: "", right: "" };
+// what the report is about, fixed when the run starts (the form can change while it runs)
+let resultInfo = { left: "", right: "", key: "", zeros: false };
+// Each preview and run carries an id; a reply for anything but the latest is
+// stale (the files or options changed meanwhile) and is dropped.
+// every request to the worker gets a fresh number; a reply to anything but the latest is dropped
+let lastId = 0;
+let previewId = 0;
+let runId = 0;
+let sampleId = 0;
+let runActive = false;
 
 const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => [...root.querySelectorAll(sel)] as T[];
@@ -39,14 +49,20 @@ const send = (m: ToWorker) => worker.postMessage(m);
 function onWorker(m: FromWorker) {
   switch (m.type) {
     case "sample":
+      if (m.id !== sampleId) return;
+      sampleDone();
       setFile("left", m.left);
       setFile("right", m.right);
-      $$("#files .sample button").forEach((b) => ((b as HTMLButtonElement).disabled = false));
       return;
     case "preview": {
+      if (m.id !== previewId) return;
       for (const side of ["left", "right"] as Side[]) {
         const pv = side === "left" ? m.left : m.right;
-        const problem = pv.size === 0 ? "is empty" : pv.binary ? "doesn't look like a text file (CSV, TSV or similar)" : pv.headers.length === 0 ? "has no rows" : "";
+        const blank = (r: string[]) => r.every((c) => !c.trim());
+        const problem = pv.size === 0 ? "is empty"
+          : pv.binary ? "doesn't look like a text file (CSV, TSV or similar)"
+          : pv.headers.length === 0 || (blank(pv.headers) && pv.rows.every(blank)) ? "has no rows"
+          : "";
         if (problem) {
           preview = null;
           $("#setup").hidden = true;
@@ -66,6 +82,7 @@ function onWorker(m: FromWorker) {
       return;
     }
     case "progress": {
+      if (m.id !== runId || !runActive) return;
       const pct = Math.min(100, (m.done / m.total) * 100);
       $<HTMLElement>(".progress .bar i").style.width = `${pct}%`;
       const name = files[m.phase]?.name ?? m.phase;
@@ -73,25 +90,16 @@ function onWorker(m: FromWorker) {
       return;
     }
     case "done":
+      if (m.id !== runId || !runActive) return;
       running(false);
       result = m.result;
-      resultNames = { left: files.left?.name ?? "left", right: files.right?.name ?? "right" };
+      resultInfo = pendingInfo;
       renderReport(m.ms);
       return;
-    case "cancelled":
-      running(false);
-      return;
-    case "export": {
-      const a = el("a", { href: URL.createObjectURL(m.blob), download: `breaks-${stamp()}.csv` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      return;
-    }
     case "error":
-      running(false);
-      showError(m.message);
+      if (m.id === runId && runActive) { running(false); showError(m.message); }
+      else if (m.id === previewId) showError(m.message);
+      else if (m.id === sampleId) { sampleDone(); alertInFiles(`Couldn't make the sample: ${m.message}`); }
       return;
   }
 }
@@ -114,6 +122,7 @@ const fmtSize = (b: number) => (b < 1e3 ? `${b} B` : b < 1e6 ? `${(b / 1e3).toFi
 const DELIM_NAMES: Record<string, string> = { ",": "comma", "\t": "tab", ";": "semicolon", "|": "pipe" };
 
 function setFile(side: Side, f: File) {
+  if (runActive) stopRun();
   files[side] = f;
   preview = null;
   result = null;
@@ -122,10 +131,16 @@ function setFile(side: Side, f: File) {
   requestPreview();
 }
 
+/** A file the person chose: it wins over a sample still being made. */
+function chooseFile(side: Side, f: File) {
+  if (sampleId) sampleDone();
+  setFile(side, f);
+}
+
 function requestPreview(opts?: { left?: Partial<SideOptions>; right?: Partial<SideOptions> }) {
   if (!files.left || !files.right) { $("#setup").hidden = true; return; }
   $("#setup .error").hidden = true;
-  send({ type: "preview", left: files.left, right: files.right, leftOpts: opts?.left, rightOpts: opts?.right });
+  send({ type: "preview", id: (previewId = ++lastId), left: files.left, right: files.right, leftOpts: opts?.left, rightOpts: opts?.right });
 }
 
 function renderSlots() {
@@ -138,9 +153,10 @@ function renderSlots() {
     picked.hidden = !f;
     if (!f) continue;
     const pv = preview?.[side];
+    const enc = pv && pv.encoding !== "utf-8" ? ` · ${ENCODING_NAMES[pv.encoding]}` : "";
     picked.replaceChildren(
       el("strong", {}, f.name),
-      el("span", { class: "meta" }, fmtSize(f.size)),
+      el("span", { class: "meta" }, fmtSize(f.size) + enc),
     );
     if (pv) {
       const delim = el("select", { title: "field delimiter" });
@@ -165,7 +181,7 @@ function sideOpts(side: Side, change: Partial<SideOptions>) {
 for (const slot of $$(".slot")) {
   const side = slot.dataset.side as Side;
   const input = $<HTMLInputElement>("input[type=file]", slot);
-  input.addEventListener("change", () => { if (input.files?.[0]) setFile(side, input.files[0]); input.value = ""; });
+  input.addEventListener("change", () => { if (input.files?.[0]) chooseFile(side, input.files[0]); input.value = ""; });
   slot.addEventListener("dragover", (e) => { e.preventDefault(); slot.classList.add("over"); });
   slot.addEventListener("dragleave", () => slot.classList.remove("over"));
   slot.addEventListener("drop", (e) => {
@@ -173,8 +189,8 @@ for (const slot of $$(".slot")) {
     e.stopPropagation();
     slot.classList.remove("over");
     const fl = [...(e.dataTransfer?.files ?? [])];
-    if (fl.length >= 2) { setFile("left", fl[0]); setFile("right", fl[1]); }
-    else if (fl[0]) setFile(side, fl[0]);
+    if (fl.length >= 2) { chooseFile("left", fl[0]); chooseFile("right", fl[1]); }
+    else if (fl[0]) chooseFile(side, fl[0]);
   });
 }
 // two files dropped anywhere on the page: first is left, second is right
@@ -182,15 +198,20 @@ addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e: DragEvent) => {
   e.preventDefault();
   const fl = [...(e.dataTransfer?.files ?? [])];
-  if (fl.length >= 2) { files.left = fl[0]; setFile("right", fl[1]); }
-  else if (fl[0]) setFile(files.left ? "right" : "left", fl[0]);
+  if (fl.length >= 2) { chooseFile("left", fl[0]); chooseFile("right", fl[1]); }
+  else if (fl[0]) chooseFile(files.left ? "right" : "left", fl[0]);
 });
 
 for (const b of $$<HTMLButtonElement>("#files .sample button")) {
   b.addEventListener("click", () => {
     $$<HTMLButtonElement>("#files .sample button").forEach((x) => (x.disabled = true));
-    send({ type: "sample", rows: Number(b.dataset.rows), cores: coresParam() });
+    send({ type: "sample", id: (sampleId = ++lastId), rows: Number(b.dataset.rows), cores: coresParam() });
   });
+}
+/** The sample arrived, failed, or isn't wanted any more (the worker was replaced, or files were picked by hand). */
+function sampleDone() {
+  sampleId = 0;
+  $$<HTMLButtonElement>("#files .sample button").forEach((x) => (x.disabled = false));
 }
 
 // ---------- step 2: column pairs ----------
@@ -211,7 +232,8 @@ function renderPairs() {
 
     const colSelect = (side: Side) => {
       const s = el("select", { class: "col" });
-      pv[side].headers.forEach((h, j) => s.append(el("option", { value: String(j), selected: j === p[side] }, h || `column ${j + 1}`)));
+      // a very long header would stretch the table, so it's cut short here (the full name is in the tooltip)
+      pv[side].headers.forEach((h, j) => s.append(el("option", { value: String(j), selected: j === p[side], title: h }, (h.length > 60 ? `${h.slice(0, 57)}...` : h) || `column ${j + 1}`)));
       s.addEventListener("change", () => { p[side] = Number(s.value); renderPairs(); });
       return s;
     };
@@ -287,6 +309,7 @@ function keyOptions(): KeyOptions {
 }
 
 function running(on: boolean) {
+  runActive = on;
   $(".progress").hidden = !on;
   $<HTMLButtonElement>("#run").disabled = on;
   if (on) {
@@ -306,12 +329,20 @@ $("#run").addEventListener("click", () => {
     total: !key.has(i) && !!p.total,
   }));
   running(true);
+  pendingInfo = {
+    left: files.left.name,
+    right: files.right.name,
+    key: keyIdx.map((i) => pairs[i].name).join(" + "),
+    zeros: keyOptions().ignoreLeadingZeros,
+  };
+  const opts = (pv: Preview): SideOptions => ({ delimiter: pv.delimiter, hasHeader: pv.hasHeader, encoding: pv.encoding });
   send({
     type: "run",
+    id: (runId = ++lastId),
     left: files.left,
     right: files.right,
-    leftOpts: { delimiter: preview.left.delimiter, hasHeader: preview.left.hasHeader },
-    rightOpts: { delimiter: preview.right.delimiter, hasHeader: preview.right.hasHeader },
+    leftOpts: opts(preview.left),
+    rightOpts: opts(preview.right),
     config: {
       leftKey: keyIdx.map((i) => cfgPairs[i].left),
       rightKey: keyIdx.map((i) => cfgPairs[i].right),
@@ -322,12 +353,19 @@ $("#run").addEventListener("click", () => {
   });
 });
 
-$("#cancel").addEventListener("click", () => {
-  // terminating is instant even mid-read; start a fresh worker for next time
+let pendingInfo = resultInfo;
+
+$("#cancel").addEventListener("click", stopRun);
+
+function stopRun() {
+  // terminating is instant even mid-read (helpers go with it); start a fresh worker for next time
   worker.terminate();
   worker = makeWorker();
   running(false);
-});
+  if (sampleId) sampleDone(); // it was being made by the old worker
+  // a preview in flight died with the old worker: ask again
+  if (files.left && files.right && !preview) requestPreview();
+}
 
 // ---------- report ----------
 
@@ -351,15 +389,17 @@ function renderReport(ms: number) {
   const st = $(".stamp");
   st.textContent = total === 0 ? "in balance" : "out of balance";
   st.className = `stamp ${total === 0 ? "ok" : "bad"}`;
+  // past the cap the page only holds the first 50,000 of each list; say so where it matters
+  $("#download").textContent = r.truncated ? "download breaks (.csv, first 50,000 of each kind)" : "download every break (.csv)";
 
   const W = 74;
   const lines: Array<Node[]> = [];
   const text = (s: string) => [document.createTextNode(s)];
   const now = new Date();
   lines.push(text(`TALLY RECONCILIATION`.padEnd(W - 16) + now.toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }).padStart(16)));
-  lines.push(text(`LEFT   ${resultNames.left}`));
-  lines.push(text(`RIGHT  ${resultNames.right}`));
-  lines.push(text(`KEY    ${pairs.filter((_, i) => key.has(i)).map((p) => p.name).join(" + ")}${keyOptions().ignoreLeadingZeros ? "  (leading zeros ignored)" : ""}`));
+  lines.push(text(`LEFT   ${resultInfo.left}`));
+  lines.push(text(`RIGHT  ${resultInfo.right}`));
+  lines.push(text(`KEY    ${resultInfo.key}${resultInfo.zeros ? "  (leading zeros ignored)" : ""}`));
   lines.push(text(""));
   const lead = (label: string, value: string, go?: Tab) => {
     const dots = label.padEnd(W - value.length, ".");
@@ -376,6 +416,11 @@ function renderReport(ms: number) {
   lines.push(lead("only in right", fmtInt(r.onlyRight), "right"));
   lines.push(lead("duplicate keys", fmtInt(r.duplicates), "dup"));
   if (r.blankKeys.left + r.blankKeys.right) lines.push(lead("rows with a blank key (skipped)", fmtInt(r.blankKeys.left + r.blankKeys.right)));
+  for (const side of ["left", "right"] as const) {
+    if (!r.openQuote[side]) continue;
+    lines.push([el("span", { class: "red" }, `${side.toUpperCase()} FILE, LINE ${fmtInt(r.openQuote[side])}: A QUOTE THAT NEVER CLOSES.`)]);
+    lines.push(text("everything after it was read as one value. Is the file cut short?"));
+  }
   lines.push(text(""));
   const diffCols = r.pairs.map((p, i) => ({ p, i })).filter(({ i }) => r.perColumn[i] > 0);
   if (diffCols.length) {
@@ -405,7 +450,10 @@ function renderReport(ms: number) {
   lines.push(text(total === 0
     ? "THE TWO FILES AGREE."
     : `${fmtInt(total)} ${total === 1 ? "ROW NEEDS" : "ROWS NEED"} A LOOK.`.padEnd(W - 14) + `${(ms / 1000).toFixed(1)}s`.padStart(14)));
-  if (r.truncated) lines.push(text("(the lists below are capped at 50,000 rows each; counts are exact)"));
+  if (r.truncated) {
+    lines.push(text("(the lists below stop at 50,000 rows each; the counts are exact."));
+    lines.push(text(" for every row, run the command line version with --out)"));
+  }
 
   $("#summary").replaceChildren(...lines.map((parts) => el("div", { class: "ln" }, ...(parts.length && (parts[0] as Text).data !== "" ? parts : [" "]))));
   colFilter = null;
@@ -545,13 +593,21 @@ function detailOne(values: string[], side: Side, line: number) {
   $(".detail").replaceChildren(t);
 }
 
-$("#download").addEventListener("click", () => send({ type: "export" }));
+$("#download").addEventListener("click", () => {
+  // built here from the result on screen, so it still works after a cancelled run replaced the worker
+  if (!result) return;
+  const a = el("a", { href: URL.createObjectURL(new Blob(breaksCsv(result), { type: "text/csv" })), download: `breaks-${stamp()}.csv` });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
 $("#print").addEventListener("click", () => print());
 $("#copy").addEventListener("click", async () => {
   if (!result) return;
   const b = $<HTMLButtonElement>("#copy");
   try {
-    await navigator.clipboard.writeText(textReport(result, resultNames));
+    await navigator.clipboard.writeText(textReport(result, { left: resultInfo.left, right: resultInfo.right }));
     b.textContent = "copied";
   } catch {
     b.textContent = "couldn't reach the clipboard";

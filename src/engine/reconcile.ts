@@ -65,6 +65,8 @@ export interface ReconResult {
   onlyRight: number;
   duplicates: number;
   blankKeys: { left: number; right: number };
+  /** line where a row opens a quote that never closes (0: none). The rest of that file went into one field. */
+  openQuote: { left: number; right: number };
   perColumn: number[]; // break count for each pair
   maxDelta: Array<number | null>; // largest numeric difference seen per pair
   totals: Totals[];
@@ -162,6 +164,7 @@ export class Reconciler {
     this.r = {
       leftRows: 0, rightRows: 0, matched: 0, mismatched: 0, onlyLeft: 0, onlyRight: 0, duplicates: 0,
       blankKeys: { left: 0, right: 0 },
+      openQuote: { left: 0, right: 0 },
       perColumn: cfg.pairs.map(() => 0),
       maxDelta: cfg.pairs.map(() => null),
       totals: this.numeric.map((i) => ({ name: cfg.pairs[i].name, left: 0, right: 0, leftCount: 0, rightCount: 0 })),
@@ -360,6 +363,7 @@ export function mergeResults(parts: ReconResult[], extras: PartExtra[], keepRows
     onlyRight: sum((r) => r.onlyRight),
     duplicates: sum((r) => r.duplicates),
     blankKeys: { left: sum((r) => r.blankKeys.left), right: sum((r) => r.blankKeys.right) },
+    openQuote: { left: Math.max(...parts.map((r) => r.openQuote.left)), right: Math.max(...parts.map((r) => r.openQuote.right)) },
     perColumn: first.perColumn.map((_, c) => sum((r) => r.perColumn[c])),
     maxDelta,
     totals,
@@ -376,5 +380,5 @@ export function mergeResults(parts: ReconResult[], extras: PartExtra[], keepRows
 
 /** Total rows with a problem of any kind. Zero means the two sides agree. */
 export function breakCount(r: ReconResult) {
-  return r.mismatched + r.onlyLeft + r.onlyRight + r.duplicates + r.blankKeys.left + r.blankKeys.right;
+  return r.mismatched + r.onlyLeft + r.onlyRight + r.duplicates + r.blankKeys.left + r.blankKeys.right + (r.openQuote.left ? 1 : 0) + (r.openQuote.right ? 1 : 0);
 }

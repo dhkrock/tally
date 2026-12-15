@@ -17,9 +17,11 @@ self.onmessage = async (e: MessageEvent<PartTo>) => {
     const only = (side: "left" | "right") => ({ cols: rc.keyWidth(side), keep: (f: string[]) => rc.ownsRow(f, side) });
     const header = (o: { hasHeader: boolean }) => (o.hasHeader ? 1 : 0);
     let leftRows = 0;
-    await streamRows(m.left, m.leftOpts, (r, l) => rc.addLeft(r, l), (b, n) => post({ type: "progress", done: b, rows: (leftRows = n - header(m.leftOpts)) }), only("left"));
-    await streamRows(m.right, m.rightOpts, (r, l) => rc.addRight(r, l), (b, n) => post({ type: "progress", done: m.left.size + b, rows: leftRows + n - header(m.rightOpts) }), only("right"));
-    post({ type: "done", result: rc.finish(), extra: rc.extra() });
+    const L = await streamRows(m.left, m.leftOpts, (r, l) => rc.addLeft(r, l), (b, n) => post({ type: "progress", done: b, rows: (leftRows = n - header(m.leftOpts)) }), only("left"));
+    const R = await streamRows(m.right, m.rightOpts, (r, l) => rc.addRight(r, l), (b, n) => post({ type: "progress", done: m.left.size + b, rows: leftRows + n - header(m.rightOpts) }), only("right"));
+    const result = rc.finish();
+    result.openQuote = { left: L.openQuoteLine, right: R.openQuoteLine };
+    post({ type: "done", result, extra: rc.extra() });
   } catch (err) {
     post({ type: "error", message: err instanceof Error ? err.message : String(err) });
   }

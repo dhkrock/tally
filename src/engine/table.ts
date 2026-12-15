@@ -16,6 +16,8 @@ export async function readTable(
   opts: ReadOptions,
   onRow: (row: string[], line: number) => void,
   onHeader?: (headers: string[]) => void,
+  /** told the line of a row whose quote never closes (see CsvParser.openQuoteLine) */
+  onOpenQuote?: (line: number) => void,
 ): Promise<number> {
   let first = true;
   let rows = 0;
@@ -30,5 +32,6 @@ export async function readTable(
   });
   for await (const c of chunks) p.push(c);
   p.end();
+  if (p.openQuoteLine) onOpenQuote?.(p.openQuoteLine);
   return rows;
 }

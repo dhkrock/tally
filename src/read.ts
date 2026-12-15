@@ -12,7 +12,7 @@ export async function streamRows(
   filter?: { cols: number; keep: (fields: string[]) => boolean },
 ) {
   const reader = file.stream().getReader();
-  const dec = new TextDecoder("utf-8");
+  const dec = new TextDecoder(opts.encoding);
   let first = opts.hasHeader;
   const p = new CsvParser(opts.delimiter, (rec, line) => {
     if (first) { first = false; return; }
@@ -32,4 +32,5 @@ export async function streamRows(
   p.push(dec.decode());
   p.end();
   progress(bytes, p.records);
+  return { openQuoteLine: p.openQuoteLine };
 }

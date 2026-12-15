@@ -94,6 +94,7 @@ TypeScript, Vite, no UI framework. Tests use `node:test`. Every push to `main` r
 ## Limits
 
 - The left file must fit in memory (about 150 bytes per row).
-- UTF-8 text only.
+- Reads UTF-8, UTF-16 (Excel's "Unicode Text") and Windows-1252 (older Excel CSVs). The encoding is guessed from the bytes and shown next to the file name when it isn't UTF-8.
+- A quote that never closes swallows the rest of the file into one value, as it would in any CSV reader. Tally reports the line it started on and counts it as a break, so a cut-off file can't come out in balance.
 - One header row at most.
 - Keys are compared after trimming. Ignoring case and leading zeros are options.

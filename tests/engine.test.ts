@@ -5,6 +5,7 @@ import { Reconciler, breakCount, mergeResults, Sum, type ColumnPair, type ReconC
 import { suggest } from "../src/engine/profile";
 import { BLOCK_ROWS, makeSample } from "../src/engine/sample";
 import { readTable } from "../src/engine/table";
+import { detectEncoding } from "../src/engine/encoding";
 
 const j = (v: unknown) => JSON.stringify(v);
 
@@ -292,5 +293,41 @@ describe("european numbers", () => {
   it("prefers a unique integer column as the key even without a header", () => {
     const s = suggest({ headers: ["column 1", "column 2"], rows: [["1", "Ann"], ["2", "Bob"]] }, { headers: ["column 1", "column 2"], rows: [["1", "Ann"], ["2", "Bob"]] });
     expect(s.key[0]).toBe(0);
+  });
+});
+
+describe("files from other programs", () => {
+  const bytes = (...parts: number[][]) => new Uint8Array(parts.flat());
+  const utf16 = (s: string, big = false) => [...s].flatMap((c) => { const n = c.charCodeAt(0); return big ? [n >> 8, n & 255] : [n & 255, n >> 8]; });
+  it("tells the text encoding from the bytes", () => {
+    const text = "id,name\n1,Zoë\n";
+    expect(detectEncoding(new TextEncoder().encode(text))).toBe("utf-8");
+    expect(detectEncoding(bytes([0xef, 0xbb, 0xbf], [...new TextEncoder().encode(text)]))).toBe("utf-8");
+    expect(detectEncoding(bytes([0xff, 0xfe], utf16(text)))).toBe("utf-16le");
+    expect(detectEncoding(bytes([0xfe, 0xff], utf16(text, true)))).toBe("utf-16be");
+    expect(detectEncoding(bytes(utf16(text)))).toBe("utf-16le"); // no byte order mark
+    expect(detectEncoding(bytes(utf16(text, true)))).toBe("utf-16be");
+    expect(detectEncoding(bytes([...new TextEncoder().encode("1,Caf")], [0xe9, 0x2c, 0x92, 0x0a]))).toBe("windows-1252"); // é and ’ from Excel on Windows
+    expect(detectEncoding(new Uint8Array(0))).toBe("utf-8");
+  });
+  it("doesn't call it Windows-1252 when a UTF-8 character is cut off at the end of the sample", () => {
+    const enc = new TextEncoder().encode("1,Zoë");
+    expect(detectEncoding(enc.subarray(0, enc.length - 1))).toBe("utf-8");
+  });
+  it("flags a quote that never closes, and counts it as a break", () => {
+    const p = new CsvParser(",", () => {});
+    p.push('id,v\n1,ok\n2,"cut short\n3,x\n');
+    p.end();
+    expect(p.openQuoteLine).toBe(3);
+    const fine = new CsvParser(",", () => {});
+    fine.push('id,v\n1,"two\nlines"\n');
+    fine.end();
+    expect(fine.openQuoteLine).toBe(0);
+    const rc = new Reconciler({ leftKey: [0], rightKey: [0], key: { ignoreCase: false, ignoreLeadingZeros: false }, pairs: [{ name: "id", left: 0, right: 0, rule: { kind: "ignore" } }] });
+    rc.addLeft(["1"], 2); rc.addRight(["1"], 2);
+    const r = rc.finish();
+    expect(breakCount(r)).toBe(0);
+    r.openQuote.right = 2;
+    expect(breakCount(r)).toBe(1);
   });
 });
