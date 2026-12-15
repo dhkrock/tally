@@ -9,7 +9,7 @@
 export type Rule =
   | { kind: "exact" }
   | { kind: "text"; ignoreCase: boolean }
-  | { kind: "number"; tolerance: number }
+  | { kind: "number"; tolerance: number; decimalComma?: boolean }
   | { kind: "date"; dayFirst: boolean }
   | { kind: "ignore" };
 
@@ -41,9 +41,11 @@ const PLAIN_NUM = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 /** Parse a number the way accounting exports write them. NaN if it isn't one. */
 const SIMPLE_NUM = /^-?\d+(\.\d+)?$/;
 
-export function parseNumber(raw: string): number {
+export function parseNumber(raw: string, decimalComma = false): number {
   if (SIMPLE_NUM.test(raw)) return Number(raw); // the common case, fast
   let s = raw.trim();
+  // European style: 1.234,56 means 1234.56
+  if (decimalComma) s = s.replace(/[.\s]/g, "").replace(",", ".");
   if (s === "") return NaN;
   let neg = false;
   if (s.startsWith("(") && s.endsWith(")")) { neg = true; s = s.slice(1, -1); }
@@ -134,7 +136,7 @@ export function same(rule: Rule, a: string, b: string): boolean {
       return rule.ignoreCase ? x.toLowerCase() === y.toLowerCase() : x === y;
     }
     case "number": {
-      const x = parseNumber(a), y = parseNumber(b);
+      const x = parseNumber(a, rule.decimalComma), y = parseNumber(b, rule.decimalComma);
       if (Number.isNaN(x) || Number.isNaN(y)) return squash(a) === squash(b);
       // a hair of slack so 0.1 + 0.2 style float noise never counts as a break
       return Math.abs(x - y) <= rule.tolerance + 1e-9 * Math.max(1, Math.abs(x), Math.abs(y));
@@ -148,8 +150,8 @@ export function same(rule: Rule, a: string, b: string): boolean {
 }
 
 /** For numbers, how far apart two values are (right minus left), or null. */
-export function numericDelta(a: string, b: string): number | null {
-  const x = parseNumber(a), y = parseNumber(b);
+export function numericDelta(a: string, b: string, decimalComma = false): number | null {
+  const x = parseNumber(a, decimalComma), y = parseNumber(b, decimalComma);
   return Number.isNaN(x) || Number.isNaN(y) ? null : y - x;
 }
 
@@ -179,7 +181,9 @@ export function guessRule(samples: string[]): Rule {
   if (share((s) => !Number.isNaN(parseNumber(s))) > 0.9) {
     // looks like an id or code rather than a quantity: keep it textual
     if (vals.every((s) => /^0\d+$/.test(s))) return defaultRule("text");
-    return defaultRule("number");
+    // 10,5 and 1.234,56 but never 1,234.56: a decimal comma
+    const euro = vals.some((s) => /^-?[\d.]*\d,\d{1,2}$/.test(s) || /^-?\d{1,3}(\.\d{3})+,\d+$/.test(s)) && !vals.some((s) => /\d,\d{3}\.\d/.test(s));
+    return euro ? { kind: "number", tolerance: 0, decimalComma: true } : defaultRule("number");
   }
   return defaultRule("text");
 }

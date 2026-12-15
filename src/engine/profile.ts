@@ -80,7 +80,7 @@ export function suggest(left: SidePreview, right: SidePreview): Suggestion {
   let best: number[] = [], bestScore = -Infinity;
   pairs.forEach((p, i) => {
     if (!unique(col(left.rows, p.left)) || !unique(col(right.rows, p.right))) return;
-    const score = (KEYISH.test(normaliseHeader(p.name)) ? 2 : 0) + overlap([p]) * 1.5 - i * 0.01 - (p.rule.kind === "number" && !KEYISH.test(normaliseHeader(p.name)) ? 1.5 : 0);
+    const score = (KEYISH.test(normaliseHeader(p.name)) ? 2 : 0) + overlap([p]) * 1.5 - i * 0.01 - (p.rule.kind === "number" && !KEYISH.test(normaliseHeader(p.name)) && col(left.rows, p.left).some((v) => !/^\s*\d+\s*$/.test(v)) ? 1.5 : 0);
     if (score > bestScore) { bestScore = score; best = [i]; }
   });
   // otherwise the first pair of columns that is unique together

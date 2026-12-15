@@ -206,3 +206,19 @@ describe("sample data, end to end", () => {
     expect(t.price.size > 20 && t.missingRight.size > 10 && t.extraRight.size > 5).toBe(true);
   });
 });
+
+describe("european numbers", () => {
+  it("reads decimal commas when the column uses them", () => {
+    const r = guessRule(["10,5", "1.234,56", "7"]);
+    expect(r.kind).toBe("number");
+    expect(same(r, "1.234,56", "1234,56")).toBe(true);
+    expect(same(r, "10,5", "10,50")).toBe(true);
+    expect(same(r, "10,5", "10,6")).toBe(false);
+    expect(parseNumber("1.234,56", true)).toBe(1234.56);
+    expect(guessRule(["1,234.50", "10.5"]).kind === "number" && !(guessRule(["1,234.50", "10.5"]) as { decimalComma?: boolean }).decimalComma).toBe(true);
+  });
+  it("prefers a unique integer column as the key even without a header", () => {
+    const s = suggest({ headers: ["column 1", "column 2"], rows: [["1", "Ann"], ["2", "Bob"]] }, { headers: ["column 1", "column 2"], rows: [["1", "Ann"], ["2", "Bob"]] });
+    expect(s.key[0]).toBe(0);
+  });
+});

@@ -137,7 +137,7 @@ export class Reconciler {
     for (let t = 0; t < this.numeric.length; t++) {
       const raw = row[this.cfg.pairs[this.numeric[t]][side]];
       if (raw === undefined) continue;
-      const v = parseNumber(raw);
+      const v = parseNumber(raw, (this.cfg.pairs[this.numeric[t]].rule as { decimalComma?: boolean }).decimalComma);
       if (Number.isNaN(v)) continue;
       const tot = this.r.totals[t];
       if (side === "left") { tot.left += v; tot.leftCount++; } else { tot.right += v; tot.rightCount++; }
@@ -194,7 +194,7 @@ export class Reconciler {
       (cols ??= []).push(i);
       this.r.perColumn[i]++;
       if (p.rule.kind === "number") {
-        const d = numericDelta(a, b);
+        const d = numericDelta(a, b, p.rule.decimalComma);
         if (d !== null && (this.r.maxDelta[i] === null || Math.abs(d) > Math.abs(this.r.maxDelta[i]!))) this.r.maxDelta[i] = d;
       }
     }
