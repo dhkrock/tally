@@ -492,7 +492,7 @@ function paintList() {
   const from = Math.max(0, Math.floor(list.scrollTop / LINE) - 4);
   const to = Math.min(rows.length, from + Math.ceil(list.clientHeight / LINE) + 8);
   const frag = document.createDocumentFragment();
-  // keep the list's green bands in step with the paper's (three lines white, three green)
+  // keep the list's bands in step with the paper's (three lines white, three shaded)
   const top = Math.round(list.offsetTop / LINE);
   for (let i = from; i < to; i++) {
     const d = el("div", { class: `row${i === selected ? " sel" : ""}${Math.floor((top + i) / 3) % 2 ? " band" : ""}`, textContent: rows[i].text });

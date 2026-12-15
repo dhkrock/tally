@@ -1,12 +1,12 @@
-/* tally: plain paper, ink, and a green-bar printout for the results. */
+/* tally: plain paper, ink, and a banded printout for the results. Green is kept for "balanced". */
 
 :root {
   --ink: #1b1b1b;
   --soft: #5d5f5b;
   --rule: #d9dad6;
   --paper: #ffffff;
-  --band: #e2eedd;
-  --band-line: #c9dcc2;
+  --band: #f0f1ee;
+  --band-line: #dcddd9;
   --red: #c8322a;
   --green: #2c7a3c;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, "Liberation Mono", monospace;
