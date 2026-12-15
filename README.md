@@ -4,7 +4,7 @@ Compare two exports of what should be the same data, matched by key, and see eve
 
 **Try it:** https://dhkrock.github.io/temp-name/ (click "10,000 trades" to load sample data)
 
-![A reconciliation report on banded printout paper](docs/report.png)
+![A reconciliation report on tractor-feed printout paper](docs/report.png)
 
 ## Why I built it
 

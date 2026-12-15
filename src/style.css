@@ -1,12 +1,10 @@
-/* tally: plain paper, ink, and a banded printout for the results. Green is kept for "balanced". */
+/* tally: plain paper and ink. Colour only ever means something: red for a difference, green for balanced. */
 
 :root {
   --ink: #1b1b1b;
   --soft: #5d5f5b;
   --rule: #d9dad6;
   --paper: #ffffff;
-  --band: #f0f1ee;
-  --band-line: #dcddd9;
   --red: #c8322a;
   --green: #2c7a3c;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -167,8 +165,7 @@ button.quiet { border-width: 1px; font-size: 13px; padding: 2px 8px; }
   position: relative;
   padding: var(--line) 64px calc(var(--line) * 2);
   font: 14px/var(--line) var(--mono);
-  background:
-    repeating-linear-gradient(to bottom, var(--paper) 0 calc(var(--line) * 3), var(--band) calc(var(--line) * 3) calc(var(--line) * 6));
+  background: var(--paper);
   box-shadow: 0 1px 0 #cfd1cc, 0 6px 18px -8px rgba(0, 0, 0, 0.25);
   overflow-x: auto;
 }
@@ -237,7 +234,7 @@ button.jump:hover { background: var(--ink); color: var(--paper); }
   position: relative;
   overflow: auto;
   background: var(--paper);
-  /* reach out to the perforations so the list's own bands meet the edge */
+  /* reach out to the perforations so the selected row meets the edge */
   margin: 0 -23px;
   outline-offset: -3px;
 }
@@ -252,7 +249,6 @@ button.jump:hover { background: var(--ink); color: var(--paper); }
   padding: 0 23px;
   min-width: max-content;
 }
-.list .row.band { background: var(--band); }
 .list .row:hover { box-shadow: inset 3px 0 0 var(--ink); }
 .list .row.sel { background: var(--ink); color: var(--paper); }
 
