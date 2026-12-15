@@ -27,10 +27,11 @@ The left file is read first and each row is stored in a hash map by its key. The
 Some decisions and their tradeoffs:
 
 - **Hash join, not sort-merge.** Sorting both files first would use less memory, but it needs two extra passes and either the whole file in memory or temp files, which a browser tab doesn't have. Real reconciliation files usually fit, so I kept the single pass. The limit: the left file has to fit in memory.
-- **Held rows are packed into one string.** Keeping each held row as an array of strings used about 700 MB for a million rows. Joining just the compared columns into one string per row brought that down to about 145 MB. They're split again only when the matching right row turns up.
-- **Streaming parser.** The CSV parser takes text in chunks of any size, so a 250 MB file is never one string. The tests feed it the same text in every possible chunking and check that the records are identical.
+- **Held rows are packed into one string.** Keeping each held row as an array of strings used about 500 MB for a million rows. Joining just the compared columns into one string per row brought that down to about 230 MB. They're split again only when the matching right row turns up.
+- **Streaming parser with a fast path.** The CSV parser takes text in chunks of any size, so a 250 MB file is never one string. Ordinary lines are cut up with `indexOf` and `slice`; anything unusual (a `""` escape, a line break inside quotes, a lone `\r`) falls back to a character-by-character state machine. The tests feed both the same text in every possible chunking and check that the records are identical.
 - **Rules know about real exports.** `12.00-` (mainframe), `(12.00)` (spreadsheet) and `-12` are equal. So are `2026-12-11`, `12/11/2026` and `20261211`. `10,5` is read as ten and a half when a column uses decimal commas. A small amount of float slack means `0.1 + 0.2` never shows up as a break.
-- **Web worker.** Parsing and matching run off the main thread, so the page stays responsive and the run can be cancelled.
+- **Every core, split by key.** For big files the worker starts one helper per core. Each helper reads both files but only matches the keys that hash to it, so a key and all its duplicates always land on the same helper. The results are merged back in file order. Reading is repeated on every core, which is the price for not having to pass rows between workers (shared memory isn't available on GitHub Pages). It all runs off the main thread, so the page stays responsive and a run can be cancelled.
+- **Control totals use compensated summation.** Adding a million amounts one at a time in floating point drifts by a fraction of a cent. A Neumaier sum stays on the exact figure, and the helpers' partial sums combine without losing anything.
 - **Detail lists are capped at 50,000 rows each.** The counts stay exact. The download from the CLI has no cap.
 
 ## Speed
@@ -39,10 +40,17 @@ Measured with `npm run bench` (Node 22, one core). The sample data is municipal 
 
 | rows each side | CSV size | time | memory held |
 | --: | --: | --: | --: |
-| 100,000 | 24 MB | 0.9 s | 14 MB |
-| 1,000,000 | 236 MB | 9.6 s | 144 MB |
+| 100,000 | 24 MB | 0.7 s | 23 MB |
+| 1,000,000 | 236 MB | 6.9 s | 233 MB |
 
-In Chrome, a million rows a side takes about 6 seconds.
+In Chrome on a 4-core machine, using every core, a million rows a side reconciles in about 4 seconds, and making that much sample data takes about 2.
+
+Where the time went, and what changed it:
+
+- Making the 1M sample took over a minute, almost all of it in `toLocaleString`, which costs about 25 µs a call. A ten-line comma formatter replaced it, giving the same bytes, and the sample is now made in independent blocks on every core.
+- In Chrome, `indexOf("\r")` over a 1 MB chunk became about a hundred times slower once V8 optimised the parser. A regex search does the same job without the slowdown.
+- Each right-hand row used to do four hash-map operations (two lookups, a set and a delete). Marking the left entry as matched cuts that to one. On a million-entry map every lookup is a cache miss, so this mattered.
+- Numbers like `1,234.50` and `1234.50-` went through three regexes. A character scanner handles the common shapes and gives exactly the same results, which a fuzz test checks against the full parser.
 
 ## Command line
 

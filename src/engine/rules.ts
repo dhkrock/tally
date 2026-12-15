@@ -42,7 +42,9 @@ const PLAIN_NUM = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 const SIMPLE_NUM = /^-?\d+(\.\d+)?$/;
 
 export function parseNumber(raw: string, decimalComma = false): number {
-  if (SIMPLE_NUM.test(raw)) return Number(raw); // the common case, fast
+  const q = quickNumber(raw, !decimalComma);
+  if (q !== undefined) return q;
+  if (SIMPLE_NUM.test(raw)) return Number(raw);
   let s = raw.trim();
   // European style: 1.234,56 means 1234.56
   if (decimalComma) s = s.replace(/[.\s]/g, "").replace(",", ".");
@@ -55,6 +57,35 @@ export function parseNumber(raw: string, decimalComma = false): number {
   if (s.endsWith("%")) s = s.slice(0, -1);
   if (!PLAIN_NUM.test(s)) return NaN;
   const v = Number(s);
+  return neg ? -v : v;
+}
+
+/**
+ * The shapes nearly every number in an export takes, read without regexes:
+ * 1234.5, -1234.5 and, unless commas are decimal points here, 1,234.50 and
+ * the mainframe's 1234.50-. Returns undefined for anything else, which then
+ * goes through the full parser above. Gives exactly what that parser would.
+ */
+function quickNumber(raw: string, extended: boolean): number | undefined {
+  const n = raw.length;
+  if (n === 0) return undefined;
+  let i = 0, end = n, neg = false;
+  if (raw.charCodeAt(0) === 45) { neg = true; i = 1; }
+  else if (extended && n > 1 && raw.charCodeAt(n - 1) === 45) { neg = true; end = n - 1; }
+  let digits = 0, dot = -1, commas = 0;
+  for (let k = i; k < end; k++) {
+    const c = raw.charCodeAt(k);
+    if (c >= 48 && c <= 57) digits++;
+    else if (c === 46 && dot < 0) dot = k;
+    else if (c === 44 && extended) commas++;
+    else return undefined;
+  }
+  if (digits === 0) return undefined;
+  // without the extended forms, only what SIMPLE_NUM takes: no "5." or ".5"
+  if (!extended && (dot === i || dot === end - 1)) return undefined;
+  let body = i === 0 && end === n ? raw : raw.slice(i, end);
+  if (commas) body = body.replaceAll(",", "");
+  const v = Number(body);
   return neg ? -v : v;
 }
 
@@ -122,6 +153,26 @@ function parseDateUncached(raw: string, dayFirst: boolean): string | null {
 // ---------- comparing ----------
 
 const squash = (s: string) => s.trim().replace(/\s+/g, " ");
+/** would squash change it? (space at either end, a run of spaces, or a tab/newline/odd space) */
+const MESSY_SPACE = /^\s|\s$|\s\s|[^\S ]/;
+
+/** Case-insensitive equality for plain ASCII without making lower-case copies; undefined if either isn't ASCII. */
+function asciiSameIgnoringCase(x: string, y: string): boolean | undefined {
+  const n = x.length;
+  let differ = n !== y.length;
+  for (let i = 0; i < n && !differ; i++) {
+    let a = x.charCodeAt(i), b = y.charCodeAt(i);
+    if (a > 127 || b > 127) return undefined;
+    if (a >= 65 && a <= 90) a += 32;
+    if (b >= 65 && b <= 90) b += 32;
+    if (a !== b) differ = true;
+  }
+  if (!differ) return true;
+  // different, but a non-ASCII character could still lower-case to a match
+  for (let i = 0; i < x.length; i++) if (x.charCodeAt(i) > 127) return undefined;
+  for (let i = 0; i < y.length; i++) if (y.charCodeAt(i) > 127) return undefined;
+  return false;
+}
 
 /** Are these two values the same under the rule? */
 export function same(rule: Rule, a: string, b: string): boolean {
@@ -132,8 +183,11 @@ export function same(rule: Rule, a: string, b: string): boolean {
     case "exact":
       return false;
     case "text": {
-      const x = squash(a), y = squash(b);
-      return rule.ignoreCase ? x.toLowerCase() === y.toLowerCase() : x === y;
+      const x = MESSY_SPACE.test(a) ? squash(a) : a;
+      const y = MESSY_SPACE.test(b) ? squash(b) : b;
+      if (!rule.ignoreCase) return x === y;
+      const folded = asciiSameIgnoringCase(x, y);
+      return folded !== undefined ? folded : x.toLowerCase() === y.toLowerCase();
     }
     case "number": {
       const x = parseNumber(a, rule.decimalComma), y = parseNumber(b, rule.decimalComma);

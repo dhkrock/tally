@@ -3,10 +3,11 @@
 
 import { CsvParser, sniffDelimiter } from "./engine/csv";
 import { suggest, type SidePreview } from "./engine/profile";
-import { Reconciler, type ReconConfig } from "./engine/reconcile";
-import { makeSample } from "./engine/sample";
+import { mergeResults, Reconciler, type PartExtra, type ReconResult } from "./engine/reconcile";
+import { blockCount, HEADER_LEFT, HEADER_RIGHT, makeSample } from "./engine/sample";
 import { breaksCsv } from "./engine/report";
-import type { FromWorker, Preview, SideOptions, ToWorker } from "./messages";
+import { streamRows } from "./read";
+import type { FromWorker, GenFrom, GenTo, PartFrom, PartTo, Preview, SideOptions, ToWorker } from "./messages";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 
@@ -50,30 +51,122 @@ function looksLikeHeader(rows: string[][]): boolean {
   return distinct || rest.length === 0;
 }
 
-async function stream(file: File, opts: SideOptions, onRow: (r: string[], line: number) => void, progress: (bytes: number) => void) {
-  const reader = file.stream().getReader();
-  const dec = new TextDecoder("utf-8");
-  let first = opts.hasHeader;
-  const p = new CsvParser(opts.delimiter, (rec, line) => {
-    if (first) { first = false; return; }
-    onRow(rec, line);
-  });
-  let bytes = 0, lastTick = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    p.push(dec.decode(value, { stream: true }));
-    const now = performance.now();
-    if (now - lastTick > 80) { lastTick = now; progress(bytes); }
-  }
-  p.push(dec.decode());
-  p.end();
-  progress(bytes);
+let cancelled = false;
+let lastResult: ReconResult | null = null;
+let stopParts: (() => void) | null = null;
+
+/**
+ * How many helpers to split a run over. Below ~8 MB starting them costs more
+ * than it saves. One per core, up to 8: past that, every helper re-reading
+ * both files eats what the extra core gains.
+ */
+function partsFor(bytes: number) {
+  if (typeof Worker === "undefined" || bytes < 8e6) return 1;
+  const cores = (self.navigator as Navigator | undefined)?.hardwareConcurrency || 2;
+  return Math.max(1, Math.min(8, cores));
 }
 
-let cancelled = false;
-let lastResult: ReturnType<Reconciler["finish"]> | null = null;
+/** The sample's two files as parts for a Blob, made on several cores when it's big. */
+async function sampleParts(rows: number): Promise<[BlobPart[], BlobPart[]]> {
+  const blocks = blockCount(rows);
+  const count = Math.min(blocks, partsFor(rows * 120));
+  if (count > 1 && blocks >= 4) {
+    try {
+      const [left, right] = await generateOnCores(rows, blocks, count);
+      return [[HEADER_LEFT, ...left], [HEADER_RIGHT, ...right]];
+    } catch {
+      // fall through and make it here
+    }
+  }
+  const s = makeSample(rows);
+  return [s.left, s.right];
+}
+
+function generateOnCores(rows: number, blocks: number, count: number): Promise<[Uint8Array<ArrayBuffer>[], Uint8Array<ArrayBuffer>[]]> {
+  const left: Uint8Array<ArrayBuffer>[] = new Array(blocks), right: Uint8Array<ArrayBuffer>[] = new Array(blocks);
+  const workers: Worker[] = [];
+  const end = () => workers.forEach((w) => w.terminate());
+  return new Promise((resolve, reject) => {
+    let got = 0;
+    try {
+      for (let i = 0; i < count; i++) {
+        const w = new Worker(new URL("./gen.ts", import.meta.url), { type: "module" });
+        workers.push(w);
+        w.onmessage = (e: MessageEvent<GenFrom>) => {
+          left[e.data.block] = e.data.left as Uint8Array<ArrayBuffer>;
+          right[e.data.block] = e.data.right as Uint8Array<ArrayBuffer>;
+          if (++got === blocks) { end(); resolve([left, right]); }
+        };
+        w.onerror = () => { end(); reject(new HelperFailed()); };
+        // deal the blocks out in turn so every core finishes at about the same time
+        const job: GenTo = { rows, blocks: Array.from({ length: blocks }, (_, b) => b).filter((b) => b % count === i) };
+        w.postMessage(job);
+      }
+    } catch {
+      end();
+      reject(new HelperFailed());
+    }
+  });
+}
+
+type Run = Extract<ToWorker, { type: "run" }>;
+
+/** The whole run in this worker, one row at a time. */
+async function runHere(m: Run, report: (phase: "left" | "right", done: number, rows: number) => void) {
+  const rc = new Reconciler(m.config);
+  let rows = 0;
+  await streamRows(m.left, m.leftOpts, (r, l) => { rows++; rc.addLeft(r, l); }, (b) => { report("left", b, rows); if (cancelled) throw new Cancel(); });
+  await streamRows(m.right, m.rightOpts, (r, l) => { rows++; rc.addRight(r, l); }, (b) => { report("right", m.left.size + b, rows); if (cancelled) throw new Cancel(); });
+  return rc.finish();
+}
+
+/** The run split by key over `count` helpers, then merged. */
+function runSplit(m: Run, count: number, report: (phase: "left" | "right", done: number, rows: number) => void): Promise<ReconResult> {
+  return new Promise((resolve, reject) => {
+    const workers: Worker[] = [];
+    const done = new Array<number>(count).fill(0), rows = new Array<number>(count).fill(0);
+    const results: ReconResult[] = new Array(count), extras: PartExtra[] = new Array(count);
+    let finished = 0, over = false;
+    const end = () => { over = true; stopParts = null; workers.forEach((w) => w.terminate()); };
+    stopParts = () => { end(); reject(new Cancel()); };
+    let lastTick = 0;
+    for (let i = 0; i < count; i++) {
+      let w: Worker;
+      try {
+        w = new Worker(new URL("./part.ts", import.meta.url), { type: "module" });
+      } catch {
+        end();
+        reject(new HelperFailed());
+        return;
+      }
+      workers.push(w);
+      w.onmessage = (e: MessageEvent<PartFrom>) => {
+        if (over) return;
+        const msg = e.data;
+        if (msg.type === "progress") {
+          done[i] = msg.done; rows[i] = msg.rows;
+          const now = performance.now();
+          if (now - lastTick > 80) {
+            lastTick = now;
+            // the slowest helper is how far along the run really is
+            let slow = 0;
+            for (let k = 1; k < count; k++) if (done[k] < done[slow]) slow = k;
+            report(done[slow] < m.left.size ? "left" : "right", done[slow], rows[slow]);
+          }
+        } else if (msg.type === "done") {
+          results[i] = msg.result; extras[i] = msg.extra;
+          if (++finished === count) { end(); resolve(mergeResults(results, extras, m.config.keepRows ?? 50_000)); }
+        } else {
+          end();
+          reject(new Error(msg.message));
+        }
+      };
+      w.onerror = () => { if (!over) { end(); reject(new HelperFailed()); } };
+      const job: PartTo = { left: m.left, right: m.right, leftOpts: m.leftOpts, rightOpts: m.rightOpts, config: m.config, index: i, count };
+      w.postMessage(job);
+    }
+  });
+}
 
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
   const m = e.data;
@@ -86,29 +179,33 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         return;
       }
       case "sample": {
-        const s = makeSample(m.rows);
-        const left = new File(s.left, "ledger_trades.csv", { type: "text/csv" });
-        const right = new File(s.right, "dealer_confirms.csv", { type: "text/csv" });
+        const [l, r] = await sampleParts(m.rows);
+        const left = new File(l, "ledger_trades.csv", { type: "text/csv" });
+        const right = new File(r, "dealer_confirms.csv", { type: "text/csv" });
         post({ type: "sample", left, right });
         return;
       }
       case "run": {
         cancelled = false;
-        const cfg: ReconConfig = m.config;
-        const rc = new Reconciler(cfg);
         const total = m.left.size + m.right.size;
         const t0 = performance.now();
-        let rows = 0;
-        const report = (phase: "left" | "right", done: number) => post({ type: "progress", phase, done, total, rows });
-        await stream(m.left, m.leftOpts, (r, l) => { rows++; rc.addLeft(r, l); }, (b) => { report("left", b); if (cancelled) throw new Cancel(); });
-        await stream(m.right, m.rightOpts, (r, l) => { rows++; rc.addRight(r, l); }, (b) => { report("right", m.left.size + b); if (cancelled) throw new Cancel(); });
-        const result = rc.finish();
+        const report = (phase: "left" | "right", done: number, rows: number) => post({ type: "progress", phase, done, total, rows });
+        const count = partsFor(total);
+        let result: ReconResult;
+        try {
+          result = count > 1 ? await runSplit(m, count, report) : await runHere(m, report);
+        } catch (err) {
+          // a browser that won't start workers from a worker: do it all here
+          if (err instanceof Cancel || count === 1 || !(err instanceof HelperFailed)) throw err;
+          result = await runHere(m, report);
+        }
         lastResult = result;
         post({ type: "done", result, ms: performance.now() - t0 });
         return;
       }
       case "cancel":
         cancelled = true;
+        stopParts?.();
         return;
       case "export": {
         if (!lastResult) return;
@@ -124,5 +221,6 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
 };
 
 class Cancel extends Error {}
+class HelperFailed extends Error {}
 
 const asSide = (p: Preview): SidePreview => ({ headers: p.headers, rows: p.rows });

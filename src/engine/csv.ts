@@ -22,6 +22,7 @@ export class CsvParser {
   private first = true;
   private line = 1; // line where the current record began
   private curLine = 1;
+  private nextD = -1; // next delimiter in the chunk being read (see push)
   records = 0;
 
   constructor(private readonly delimiter: string, private readonly onRecord: RecordHandler) {
@@ -37,6 +38,86 @@ export class CsvParser {
       this.first = false;
       if (chunk.charCodeAt(0) === 0xfeff) i = 1;
     }
+    // Most lines are ordinary: no line break inside quotes, no "" escapes, no
+    // lone \r. Those are cut up with indexOf and slice, which is several times
+    // faster than looking at every character. Anything else, and anything left
+    // over at the end of a chunk, goes through the character-by-character
+    // state machine below, which is the reference behaviour.
+    // where the next \r, \n and delimiter are; each is searched for again only
+    // once it falls behind, so a chunk is scanned a bounded number of times
+    const crRe = /\r/g;
+    const findCR = (from: number) => { crRe.lastIndex = from; return crRe.test(chunk) ? crRe.lastIndex - 1 : -1; };
+    let nextCR = findCR(i);
+    let nextNL = chunk.indexOf("\n", i);
+    this.nextD = chunk.indexOf(this.delimiter, i);
+    while (i < n) {
+      if (this.state === START && this.fields.length === 0 && !this.pendingCR) {
+        if (nextNL !== -1 && nextNL < i) nextNL = chunk.indexOf("\n", i);
+        const nl = nextNL;
+        let end = nl;
+        if (nl > i && chunk.charCodeAt(nl - 1) === 13) end = nl - 1;
+        if (nextCR !== -1 && nextCR < i) nextCR = findCR(i);
+        if (nl !== -1 && (nextCR === -1 || nextCR >= end)) {
+          if (end === i) {
+            // blank line
+            this.curLine++;
+            this.lastWasCR = false;
+            this.line = this.curLine;
+            i = nl + 1;
+            continue;
+          }
+          const rec = this.splitLine(chunk, i, end);
+          if (rec) {
+            this.curLine++;
+            this.lastWasCR = false;
+            const line = this.line;
+            this.line = this.curLine;
+            this.records++;
+            this.onRecord(rec, line);
+            i = nl + 1;
+            continue;
+          }
+        }
+      }
+      i = this.slow(chunk, i, n);
+    }
+  }
+
+  /**
+   * Split chunk[from, end) into fields, for a line known to hold no \r and no
+   * line break. Returns null when it needs the full state machine: a "" escape,
+   * a quoted field that runs past the line, or text after a closing quote.
+   */
+  private splitLine(chunk: string, from: number, end: number): string[] | null {
+    const d = this.delimiter;
+    const out: string[] = [];
+    let j = from;
+    for (;;) {
+      if (chunk.charCodeAt(j) === 34) {
+        const close = chunk.indexOf('"', j + 1);
+        if (close === -1 || close >= end) return null;
+        out.push(chunk.slice(j + 1, close));
+        if (close + 1 === end) return out;
+        if (chunk[close + 1] !== d) return null;
+        j = close + 2;
+        if (j === end) { out.push(""); return out; }
+        continue;
+      }
+      if (this.nextD !== -1 && this.nextD < j) this.nextD = chunk.indexOf(d, j);
+      let e = this.nextD;
+      if (e === -1 || e > end) e = end;
+      out.push(chunk.slice(j, e));
+      if (e === end) return out;
+      j = e + 1;
+      if (j === end) { out.push(""); return out; }
+    }
+  }
+
+  /**
+   * The state machine. Runs from i until it finishes one record (or skips a
+   * blank line), then returns where it stopped so the fast path can take over.
+   */
+  private slow(chunk: string, i: number, n: number): number {
     const d = this.delimiter;
     let start = i; // start of the run of text not yet copied into `field`
     for (; i < n; i++) {
@@ -50,18 +131,18 @@ export class CsvParser {
       }
       if (this.pendingCR) {
         this.pendingCR = false;
-        if (c === "\n") { start = i + 1; continue; }
+        if (c === "\n") return i + 1;
       }
       switch (this.state) {
         case START:
           if (c === '"') { this.state = QUOTED; start = i + 1; }
           else if (c === d) { this.endField(); start = i + 1; }
-          else if (nl) { this.endLine(c); start = i + 1; }
+          else if (nl) { this.endLine(c); return i + 1; }
           else { this.state = PLAIN; start = i; }
           break;
         case PLAIN:
           if (c === d) { this.field += chunk.slice(start, i); this.endField(); start = i + 1; }
-          else if (nl) { this.field += chunk.slice(start, i); this.endLine(c); start = i + 1; }
+          else if (nl) { this.field += chunk.slice(start, i); this.endLine(c); return i + 1; }
           break;
         case QUOTED:
           if (c === '"') { this.field += chunk.slice(start, i); this.state = CLOSED; start = i + 1; }
@@ -69,12 +150,13 @@ export class CsvParser {
         case CLOSED:
           if (c === '"') { this.field += '"'; this.state = QUOTED; start = i + 1; }
           else if (c === d) { this.endField(); start = i + 1; }
-          else if (nl) { this.endLine(c); start = i + 1; }
+          else if (nl) { this.endLine(c); return i + 1; }
           else { this.state = PLAIN; start = i; }
           break;
       }
     }
     if ((this.state === PLAIN || this.state === QUOTED) && start < n) this.field += chunk.slice(start, n);
+    return n;
   }
 
   /** Call once after the last chunk. An unterminated quote keeps what it has. */

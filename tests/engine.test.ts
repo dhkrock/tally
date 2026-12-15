@@ -1,9 +1,9 @@
 import { describe, expect, it } from "./harness";
 import { CsvParser, parseCsv, sniffDelimiter } from "../src/engine/csv";
 import { parseDate, parseNumber, same, guessRule, normaliseKeyPart } from "../src/engine/rules";
-import { Reconciler, breakCount, type ColumnPair } from "../src/engine/reconcile";
+import { Reconciler, breakCount, mergeResults, Sum, type ColumnPair, type ReconConfig } from "../src/engine/reconcile";
 import { suggest } from "../src/engine/profile";
-import { makeSample } from "../src/engine/sample";
+import { BLOCK_ROWS, makeSample } from "../src/engine/sample";
 import { readTable } from "../src/engine/table";
 
 const j = (v: unknown) => JSON.stringify(v);
@@ -57,6 +57,26 @@ describe("csv", () => {
       for (let i = 0; i < text.length;) { const n = 1 + Math.floor(rnd() * 5); p.push(text.slice(i, i + n)); i += n; }
       p.end();
       expect(j(out)).toBe(j(kept));
+    }
+  });
+  it("gives the same records on the fast path as one character at a time", () => {
+    // Pushed whole, ordinary lines take the indexOf/slice fast path. Pushed one
+    // character at a time, everything goes through the state machine.
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const atoms = ["a", "bc", "1,234.50", '"', '""', '"x,y"', '"multi\nline"', ",", ";", "\t", "\n", "\r\n", "\r", " ", "\ufeff", "é", '"q"junk', 'x"y', ",,", "\n\n"];
+    const run = (text: string, d: string, step: number) => {
+      const out: string[] = [];
+      const p = new CsvParser(d, (r, line) => out.push(line + j(r)));
+      for (let i = 0; i < text.length; i += step) p.push(text.slice(i, i + step));
+      p.end();
+      return out.join("|");
+    };
+    for (let t = 0; t < 4000; t++) {
+      let text = "";
+      for (let k = Math.floor(rnd() * 30); k > 0; k--) text += atoms[Math.floor(rnd() * atoms.length)];
+      const d = [",", ";", "\t"][t % 3];
+      expect(run(text, d, text.length || 1)).toBe(run(text, d, 1));
     }
   });
   it("sniffs the delimiter", () => {
@@ -170,9 +190,56 @@ describe("reconcile", () => {
   });
 });
 
+describe("splitting a run over several workers", () => {
+  // what one Reconciler finds, against the same run split n ways by key and merged
+  const both = (left: string, right: string, cfg: ReconConfig, n: number) => {
+    const feed = (rc: Reconciler) => {
+      parseCsv(left).slice(1).forEach((r, i) => rc.addLeft(r, i + 2));
+      parseCsv(right).slice(1).forEach((r, i) => rc.addRight(r, i + 2));
+      return rc;
+    };
+    const one = feed(new Reconciler(cfg)).finish();
+    const parts = Array.from({ length: n }, (_, index) => feed(new Reconciler(cfg, { index, count: n })));
+    const merged = mergeResults(parts.map((p) => p.finish()), parts.map((p) => p.extra()), cfg.keepRows);
+    return [j(one), j(merged)];
+  };
+  it("merges to exactly what one worker finds", () => {
+    let seed = 3;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const vals = ["", "1", "1,000.00", "1000", "5.00-", "-5", "2026-12-11", "12/11/2026", "abc", "ABC", " abc "];
+    const table = () => "k,a,b\n" + Array.from({ length: 80 }, () => [rnd() < 0.05 ? "" : String(Math.floor(rnd() * 50)), vals[Math.floor(rnd() * vals.length)], vals[Math.floor(rnd() * vals.length)]].join(",")).join("\n");
+    const rules = [{ kind: "number", tolerance: 0 }, { kind: "text", ignoreCase: true }, { kind: "date", dayFirst: false }] as const;
+    for (let t = 0; t < 200; t++) {
+      const cfg: ReconConfig = {
+        leftKey: [0], rightKey: [0], key: { ignoreCase: false, ignoreLeadingZeros: true },
+        pairs: ["k", "a", "b"].map((name, i): ColumnPair => ({ name, left: i, right: i, rule: rules[(t + i) % 3], total: i === 1 })),
+        keepRows: t % 4 === 0 ? 3 : 50_000, // also check the lists are cut at the same rows
+      };
+      const [one, merged] = both(table(), table(), cfg, 2 + (t % 6));
+      expect(merged).toBe(one);
+    }
+  });
+});
+
+describe("control totals", () => {
+  it("add up exactly where plain floating point drifts", () => {
+    const s = new Sum();
+    let naive = 0;
+    for (let i = 0; i < 100_000; i++) { s.add(0.1); naive += 0.1; }
+    expect(s.value.toFixed(10)).toBe("10000.0000000000");
+    expect(naive.toFixed(10) === "10000.0000000000").toBe(false);
+    // and two partial sums combine without losing anything
+    const a = new Sum(), b = new Sum();
+    for (let i = 0; i < 50_000; i++) { a.add(0.1); b.add(0.1); }
+    const c = new Sum();
+    c.addSum(a); c.addSum(b);
+    expect(c.value.toFixed(10)).toBe("10000.0000000000");
+  });
+});
+
 describe("sample data, end to end", () => {
-  it("finds exactly the planted breaks and nothing else", async () => {
-    const s = makeSample(20_000);
+  for (const rows of [20_000, BLOCK_ROWS * 2 + 7_000]) it(`finds exactly the planted breaks and nothing else (${rows.toLocaleString("en-US")} rows)`, async () => {
+    const s = makeSample(rows);
     let lh: string[] = [], rh: string[] = [];
     const lrows: string[][] = [], rrows: string[][] = [];
     await readTable(s.left, { delimiter: ",", hasHeader: true }, (r) => lrows.push(r), (h) => (lh = h));
@@ -202,7 +269,7 @@ describe("sample data, end to end", () => {
     expect(eq(new Set(res.onlyLeftRows.map((x) => x.key)), t.missingRight)).toBe(true);
     expect(eq(new Set(res.onlyRightRows.map((x) => String(Number(x.key)))), t.extraRight)).toBe(true);
     expect(eq(new Set(res.duplicateRows.map((x) => String(Number(x.key)))), t.dupRight)).toBe(true);
-    expect(res.matched + res.mismatched + res.onlyLeft).toBe(20_000);
+    expect(res.matched + res.mismatched + res.onlyLeft).toBe(rows);
     expect(t.price.size > 20 && t.missingRight.size > 10 && t.extraRight.size > 5).toBe(true);
   });
 });

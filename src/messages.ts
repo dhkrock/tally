@@ -1,7 +1,7 @@
 // What the page and the worker say to each other.
 
 import type { Suggestion } from "./engine/profile";
-import type { ReconConfig, ReconResult } from "./engine/reconcile";
+import type { PartExtra, ReconConfig, ReconResult } from "./engine/reconcile";
 
 export interface SideOptions {
   delimiter: string;
@@ -31,3 +31,23 @@ export type FromWorker =
   | { type: "cancelled" }
   | { type: "export"; blob: Blob }
   | { type: "error"; message: string };
+
+/** Between the worker and the helpers it starts for a big run (see part.ts). */
+export type PartTo = {
+  left: File;
+  right: File;
+  leftOpts: SideOptions;
+  rightOpts: SideOptions;
+  config: ReconConfig;
+  index: number;
+  count: number;
+};
+
+export type PartFrom =
+  | { type: "progress"; done: number; rows: number }
+  | { type: "done"; result: ReconResult; extra: PartExtra }
+  | { type: "error"; message: string };
+
+/** Between the worker and the sample generators (see gen.ts). */
+export type GenTo = { rows: number; blocks: number[] };
+export type GenFrom = { block: number; left: Uint8Array; right: Uint8Array };

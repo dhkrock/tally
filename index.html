@@ -94,7 +94,7 @@
       <section class="how" id="how">
         <h2>How it works</h2>
         <div class="cols">
-          <p>The left file is read first and every row is filed under its key in a hash map. The right file then streams past: each row is looked up, compared column by column, and crossed off. Anything still in the map at the end never showed up on the right. That is one pass over each file, with memory for the left side only, so a million rows a side takes about ten seconds.</p>
+          <p>The left file is read first and every row is filed under its key in a hash map. The right file then streams past: each row is looked up, compared column by column, and crossed off. Anything still in the map at the end never showed up on the right. That is one pass over each file, with memory for the left side only. Big files are split by key across every core of your computer, so a million rows a side takes a few seconds.</p>
           <p>Exports of the same data rarely agree on format. One system writes <code>1,234.50</code> and the other <code>1234.5</code>; a mainframe writes a negative as <code>12.00-</code>, a spreadsheet as <code>(12.00)</code>; dates come as <code>2026-12-11</code>, <code>12/11/2026</code> or <code>20261211</code>. The rules read past all of that, so only real differences count as breaks.</p>
           <p>There is also a command-line version for scheduled runs. It exits with 1 when the files don't balance, so a nightly job can page someone instead of waiting for them to read an email. The parsing and matching code is the same in both.</p>
         </div>
