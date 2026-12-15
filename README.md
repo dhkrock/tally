@@ -2,7 +2,7 @@
 
 Compare two exports of what should be the same data, matched by key, and see every row that doesn't agree.
 
-**Try it:** https://dhkrock.github.io/temp-name/ (click "10,000 trades" to load sample data)
+**Try it:** https://dhkrock.github.io/tally/ (click "10,000 trades" to load sample data)
 
 ![A reconciliation report on tractor-feed printout paper](docs/report.png)
 
