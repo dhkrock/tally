@@ -1,0 +1,33 @@
+// What the page and the worker say to each other.
+
+import type { Suggestion } from "./engine/profile";
+import type { ReconConfig, ReconResult } from "./engine/reconcile";
+
+export interface SideOptions {
+  delimiter: string;
+  hasHeader: boolean;
+}
+
+export interface Preview extends SideOptions {
+  name: string;
+  size: number;
+  headers: string[];
+  rows: string[][];
+  binary: boolean;
+}
+
+export type ToWorker =
+  | { type: "preview"; left: File; right: File; leftOpts?: Partial<SideOptions>; rightOpts?: Partial<SideOptions> }
+  | { type: "sample"; rows: number }
+  | { type: "run"; left: File; right: File; leftOpts: SideOptions; rightOpts: SideOptions; config: ReconConfig }
+  | { type: "cancel" }
+  | { type: "export" };
+
+export type FromWorker =
+  | { type: "preview"; left: Preview; right: Preview; suggestion: Suggestion }
+  | { type: "sample"; left: File; right: File }
+  | { type: "progress"; phase: "left" | "right"; done: number; total: number; rows: number }
+  | { type: "done"; result: ReconResult; ms: number }
+  | { type: "cancelled" }
+  | { type: "export"; blob: Blob }
+  | { type: "error"; message: string };

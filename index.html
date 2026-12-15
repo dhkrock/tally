@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tally: reconcile two exports of the same data</title>
+    <meta name="description" content="Compare two CSV exports by key and find every row that doesn't match. Runs in your browser; your files never leave it." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23fff'/%3E%3Cg stroke='%231a1a1a' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M7 6v20M12.5 6v20M18 6v20M23.5 6v20'/%3E%3Cpath d='M4 22L28 9' stroke='%23c8322a'/%3E%3C/g%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="mast">
+      <a class="logo" href="./" aria-label="tally home">
+        <svg viewBox="0 0 64 40" aria-hidden="true"><g stroke-linecap="round"><path d="M10 5v30M21 5v30M32 5v30M43 5v30" /><path class="slash" d="M3 30L54 9" /></g></svg>
+        <span>tally</span>
+      </a>
+      <p class="pitch">Two exports of what should be the same data. Which rows don't agree?</p>
+      <nav class="links">
+        <a href="#how">how it works</a>
+        <a id="repo-link" href="https://github.com/dhkrock/temp-name">source</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="step" id="files">
+        <h2><span class="n">1</span> Files</h2>
+        <div class="slots">
+          <label class="slot" data-side="left">
+            <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" />
+            <span class="which">left <em>the system of record</em></span>
+            <span class="empty">drop a file here or <u>choose one</u></span>
+            <span class="picked" hidden></span>
+          </label>
+          <label class="slot" data-side="right">
+            <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" />
+            <span class="which">right <em>the copy you're checking</em></span>
+            <span class="empty">drop a file here or <u>choose one</u></span>
+            <span class="picked" hidden></span>
+          </label>
+        </div>
+        <p class="sample">
+          No files handy? Load a day of municipal bond trades, the firm's ledger against a dealer's mainframe file, with some breaks planted:
+          <button type="button" data-rows="10000">10,000 trades</button>
+          <button type="button" data-rows="100000">100,000</button>
+          <button type="button" data-rows="1000000">1,000,000</button>
+        </p>
+        <p class="private">Files are read by this page on your computer. Nothing is uploaded anywhere.</p>
+      </section>
+
+      <section class="step" id="setup" hidden>
+        <h2><span class="n">2</span> Match up the columns</h2>
+        <p class="hint">Rows are paired by the <strong>key</strong>. Every other column is compared using its rule. I guessed all of this from the first rows; fix anything that's wrong.</p>
+        <div class="table-wrap">
+          <table class="pairs">
+            <thead>
+              <tr><th>key</th><th>left column</th><th></th><th>right column</th><th>compare as</th><th></th><th>sum</th><th>first row</th><th></th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="under">
+          <button type="button" id="add-pair">+ another column</button>
+          <label><input type="checkbox" id="key-case" /> keys ignore upper/lower case</label>
+          <label><input type="checkbox" id="key-zeros" /> keys ignore leading zeros (000123 = 123)</label>
+        </div>
+        <div class="run-row">
+          <button type="button" id="run" class="go">Reconcile</button>
+          <div class="progress" hidden>
+            <div class="bar"><i></i></div>
+            <span class="what"></span>
+            <button type="button" id="cancel" class="quiet">cancel</button>
+          </div>
+        </div>
+        <p class="error" hidden></p>
+      </section>
+
+      <section id="report" hidden>
+        <div class="sheet">
+          <div class="stamp"></div>
+          <div class="lines" id="summary"></div>
+          <div class="tabs" role="tablist"></div>
+          <div class="filters"></div>
+          <div class="list-head"></div>
+          <div class="list" tabindex="0" aria-label="rows with problems"><div class="spacer"></div></div>
+          <div class="detail"></div>
+        </div>
+        <div class="report-actions">
+          <button type="button" id="download">download every break (.csv)</button>
+          <button type="button" id="copy">copy summary as text</button>
+          <button type="button" id="print">print</button>
+        </div>
+      </section>
+
+      <section class="how" id="how">
+        <h2>How it works</h2>
+        <div class="cols">
+          <p>The left file is read first and every row is filed under its key in a hash map. The right file then streams past: each row is looked up, compared column by column, and crossed off. Anything still in the map at the end never showed up on the right. That is one pass over each file, with memory for the left side only, so a million rows a side takes about ten seconds.</p>
+          <p>Exports of the same data rarely agree on format. One system writes <code>1,234.50</code> and the other <code>1234.5</code>; a mainframe writes a negative as <code>12.00-</code>, a spreadsheet as <code>(12.00)</code>; dates come as <code>2026-12-11</code>, <code>12/11/2026</code> or <code>20261211</code>. The rules read past all of that, so only real differences count as breaks.</p>
+          <p>There is also a command-line version for scheduled runs. It exits with 1 when the files don't balance, so a nightly job can page someone instead of waiting for them to read an email. The parsing and matching code is the same in both.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>tally, by <a href="https://dhkrock.github.io/portfolio/">Daniel Kim</a></span>
+      <span>Your files stay in this tab.</span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
