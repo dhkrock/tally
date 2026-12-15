@@ -30,7 +30,7 @@ Some decisions and their tradeoffs:
 - **Held rows are packed into one string.** Keeping each held row as an array of strings used about 500 MB for a million rows. Joining just the compared columns into one string per row brought that down to about 230 MB. They're split again only when the matching right row turns up.
 - **Streaming parser with a fast path.** The CSV parser takes text in chunks of any size, so a 250 MB file is never one string. Ordinary lines are cut up with `indexOf` and `slice`; anything unusual (a `""` escape, a line break inside quotes, a lone `\r`) falls back to a character-by-character state machine. The tests feed both the same text in every possible chunking and check that the records are identical.
 - **Rules know about real exports.** `12.00-` (mainframe), `(12.00)` (spreadsheet) and `-12` are equal. So are `2026-12-11`, `12/11/2026` and `20261211`. `10,5` is read as ten and a half when a column uses decimal commas. A small amount of float slack means `0.1 + 0.2` never shows up as a break.
-- **Every core, split by key.** For big files the worker starts one helper per core. Each helper reads both files but only matches the keys that hash to it, so a key and all its duplicates always land on the same helper. The results are merged back in file order. Reading is repeated on every core, which is the price for not having to pass rows between workers (shared memory isn't available on GitHub Pages). It all runs off the main thread, so the page stays responsive and a run can be cancelled.
+- **Every core, split by key.** For big files the worker starts one helper per core. Each helper reads both files but only matches the keys that hash to it, so a key and all its duplicates always land on the same helper. The results are merged back in file order. Reading is repeated on every core, which is the price for not having to pass rows between workers (shared memory isn't available on GitHub Pages). To keep that cheap, a helper cuts out only the key of each line and skips the rest of the line unless the key is its own. It all runs off the main thread, so the page stays responsive and a run can be cancelled.
 - **Control totals use compensated summation.** Adding a million amounts one at a time in floating point drifts by a fraction of a cent. A Neumaier sum stays on the exact figure, and the helpers' partial sums combine without losing anything.
 - **Detail lists are capped at 50,000 rows each.** The counts stay exact. The download from the CLI has no cap.
 
@@ -43,7 +43,7 @@ Measured with `npm run bench` (Node 22, one core). The sample data is municipal 
 | 100,000 | 24 MB | 0.7 s | 23 MB |
 | 1,000,000 | 236 MB | 6.9 s | 233 MB |
 
-In Chrome on a 4-core machine, using every core, a million rows a side reconciles in about 4 seconds, and making that much sample data takes about 2.
+In Chrome on a 4-core machine, a million rows a side reconciles in about 4 seconds using every core (6.4 s on one), and making that much sample data takes about 2. Add `?cores=1` (or any number) to the page address to cap the cores and compare.
 
 Where the time went, and what changed it:
 

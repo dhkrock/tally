@@ -57,13 +57,13 @@ let stopParts: (() => void) | null = null;
 
 /**
  * How many helpers to split a run over. Below ~8 MB starting them costs more
- * than it saves. One per core, up to 8: past that, every helper re-reading
- * both files eats what the extra core gains.
+ * than it saves. One per core, up to 6: every helper re-reads both files, so
+ * past four or so an extra core buys little and costs memory (phones too).
  */
 function partsFor(bytes: number, cap?: number) {
   if (typeof Worker === "undefined" || bytes < 8e6) return 1;
   const cores = (self.navigator as Navigator | undefined)?.hardwareConcurrency || 2;
-  return Math.max(1, Math.min(8, cores, cap ?? Infinity));
+  return Math.max(1, Math.min(6, cores, cap ?? Infinity));
 }
 
 /** The sample's two files as parts for a Blob, made on several cores when it's big. */
